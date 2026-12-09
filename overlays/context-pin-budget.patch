@@ -1,8 +1,8 @@
 diff --git a/open-sse/services/combo.ts b/open-sse/services/combo.ts
-index 67b15a1a..d7b508d0 100644
+index 4dc601c6..f2cb586b 100644
 --- a/open-sse/services/combo.ts
 +++ b/open-sse/services/combo.ts
-@@ -169,9 +169,14 @@ import {
+@@ -175,9 +175,14 @@ import {
  } from "./combo/truncatedStreamFailover.ts";
  import { evaluateExecuteTargetGates } from "./combo/executeTargetGates.ts";
  import { executeTargetAttempt } from "./combo/executeTargetAttempt.ts";
@@ -18,7 +18,7 @@ index 67b15a1a..d7b508d0 100644
  
  // Native Codex auto-resume (#13180) rejection reasons that mean the turn either carries
  // state unsafe to hand to an untested alternate model (pending tool calls, opaque
-@@ -900,6 +905,16 @@ async function handleComboChatInner({
+@@ -916,6 +921,16 @@ async function handleComboChatInner({
            ? errorResponse(499, "Client disconnected")
            : handleSingleModel(...dispatchArgs)
      : handleSingleModel;
@@ -35,7 +35,7 @@ index 67b15a1a..d7b508d0 100644
    const handleSingleModelWithTimeout = buildTargetTimeoutRunner({
      handleSingleModel: guardedHandleSingleModel,
      comboTargetTimeoutMs,
-@@ -921,20 +936,28 @@ async function handleComboChatInner({
+@@ -937,23 +952,31 @@ async function handleComboChatInner({
    // combo/dispatchPrelude.ts; only the chaos + round-robin hand-offs are short
    // enough to stay inline.
    if (pinnedModel && !hasAccountPreferences) {
@@ -43,6 +43,8 @@ index 67b15a1a..d7b508d0 100644
 -      body,
 -      combo,
 -      pinnedModel,
+-      pinnedModelUsedAtMs,
+-      pinnedModelSinceMs,
 -      allCombos,
 -      config,
 -      clientRequestedStream,
@@ -50,6 +52,7 @@ index 67b15a1a..d7b508d0 100644
 -      log,
 -      hiddenModelsByProvider,
 -      preContentTransportRecovery: resilienceSettings.streamRecovery.enabled === true,
+-      enforceComboMembership: hasScheduleExclusions,
 +    const pinnedDispatch = await runContextPinPrelude({
 +      deadline: comboTimeoutMs > 0 ? comboStartTime + comboTimeoutMs : null,
        signal,
@@ -58,6 +61,8 @@ index 67b15a1a..d7b508d0 100644
 +          body,
 +          combo,
 +          pinnedModel,
++          pinnedModelUsedAtMs,
++          pinnedModelSinceMs,
 +          allCombos,
 +          config,
 +          clientRequestedStream,
@@ -65,6 +70,7 @@ index 67b15a1a..d7b508d0 100644
 +          log,
 +          hiddenModelsByProvider,
 +          preContentTransportRecovery: resilienceSettings.streamRecovery.enabled === true,
++          enforceComboMembership: hasScheduleExclusions,
 +          signal: pinSignal,
 +          onFallbackAttempt: (attempt) => {
 +            completedPin.current = attempt;
@@ -76,16 +82,16 @@ index 67b15a1a..d7b508d0 100644
    }
  
    const cfg = config as Record<string, unknown>;
-@@ -963,7 +986,7 @@ async function handleComboChatInner({
-     requestHeaders,
-     runCombo: (nestedOptions) => handleComboChat({ ...nestedOptions, endpointCapability }),
+@@ -986,7 +1009,7 @@ async function handleComboChatInner({
+         scheduleTime
+       ),
    });
 -  if (fusionDispatch) return fusionDispatch;
 +  if (fusionDispatch) return finishPrelude(fusionDispatch);
  
    // Chaos mode (parallel multi-model dispatch): detection + dispatch live in
    // chaosEngine.ts (dispatchChaosFromCombo), returning null when not chaos-enabled.
-@@ -992,7 +1015,7 @@ async function handleComboChatInner({
+@@ -1018,7 +1041,7 @@ async function handleComboChatInner({
    if (chaosDispatch) {
      const response = await chaosDispatch;
      await chaosHeaders?.wait();
@@ -94,7 +100,7 @@ index 67b15a1a..d7b508d0 100644
    }
  
    const pipelineDispatch = hasAccountPreferences
-@@ -1009,7 +1032,7 @@ async function handleComboChatInner({
+@@ -1035,7 +1058,7 @@ async function handleComboChatInner({
          log,
          hiddenModelsByProvider,
        });
@@ -103,16 +109,16 @@ index 67b15a1a..d7b508d0 100644
    const runtimeUnitDispatch = await tryRuntimeUnitDispatch({
      invocationId: traceInvocationId,
      body,
-@@ -1036,7 +1059,7 @@ async function handleComboChatInner({
-     requestHeaders,
-     runCombo: (nestedOptions) => handleComboChat({ ...nestedOptions, endpointCapability }),
+@@ -1066,7 +1089,7 @@ async function handleComboChatInner({
+         scheduleTime
+       ),
    });
 -  if (runtimeUnitDispatch) return runtimeUnitDispatch;
 +  if (runtimeUnitDispatch) return finishPrelude(runtimeUnitDispatch);
  
    let activeNativeTurnPin = clientManagedResponsesContext
      ? getNativeCodexTurnPin(body, combo.name)
-@@ -1051,9 +1074,11 @@ async function handleComboChatInner({
+@@ -1081,9 +1104,11 @@ async function handleComboChatInner({
        parseAutoConfig(combo, []).accountPreferences
      ) === 3
    ) {
@@ -127,16 +133,16 @@ index 67b15a1a..d7b508d0 100644
      );
    }
  
-@@ -1084,7 +1109,7 @@ async function handleComboChatInner({
-       perTargetAdmission,
+@@ -1115,7 +1140,7 @@ async function handleComboChatInner({
        heldAttempt,
+       scheduleTime,
      });
 -    return resolveHeldTruncatedResponse(heldAttempt, roundRobinResponse);
 +    return finishPrelude(resolveHeldTruncatedResponse(heldAttempt, roundRobinResponse));
    }
  
    // Native Codex turns must stay on their pinned target, but a pre-content
-@@ -1114,7 +1139,7 @@ async function handleComboChatInner({
+@@ -1146,7 +1171,7 @@ async function handleComboChatInner({
      hiddenModelsByProvider,
      traceInvocationId,
    });
@@ -145,7 +151,7 @@ index 67b15a1a..d7b508d0 100644
    const { stickyWeightedLimit, getWeightedStepKeyForTarget, preScreenMap, compatRejectedTargets } =
      targetResolution;
    const _sticky = targetResolution.sticky;
-@@ -1193,7 +1218,7 @@ async function handleComboChatInner({
+@@ -1225,7 +1250,7 @@ async function handleComboChatInner({
            if (retryResponse) {
              targetResolution.quotaShareRelease?.();
              log.warn("COMBO", "Pinned model temporarily unavailable; preserving turn for retry");
@@ -154,7 +160,7 @@ index 67b15a1a..d7b508d0 100644
            }
            // These specific rejection reasons mean the turn carries state (pending
            // tool calls, opaque provider-specific continuation state) or has
-@@ -1206,7 +1231,7 @@ async function handleComboChatInner({
+@@ -1238,7 +1263,7 @@ async function handleComboChatInner({
              "COMBO",
              `Native Codex turn cannot continue: pinned model ${activeNativeTurnPin.modelStr} is unavailable (model-scoped); auto-resume rejected (${autoResumeEligibility.reason}); model lock: ${describePinnedTargetsLock(pinnedTargets)}; preserving turn pin and terminating turn`
            );
@@ -163,7 +169,7 @@ index 67b15a1a..d7b508d0 100644
          } else {
            // Every other rejection reason (e.g. the request body does not carry
            // the Responses-API `input`/`messages` shape #13180's eligibility
-@@ -1238,7 +1263,7 @@ async function handleComboChatInner({
+@@ -1270,7 +1295,7 @@ async function handleComboChatInner({
            );
            if (!completed) {
              targetResolution.quotaShareRelease?.();
@@ -172,7 +178,7 @@ index 67b15a1a..d7b508d0 100644
            }
          }
        }
-@@ -1253,7 +1278,7 @@ async function handleComboChatInner({
+@@ -1285,7 +1310,7 @@ async function handleComboChatInner({
    // sequence alongside pool size + exhaustion reasons. Accumulates across set retries.
    const comboAttemptOrder: Array<{ provider: string; model: string }> = [];
  
@@ -181,7 +187,7 @@ index 67b15a1a..d7b508d0 100644
      // Surface a recovery hint + auto-clear the session pin after enough consecutive
      // no-target failures (silent-stop fix). Threshold of 3 prevents a one-off account
      // wipe from destroying the prompt-cache pin benefit on the next request.
-@@ -1304,9 +1329,6 @@ async function handleComboChatInner({
+@@ -1336,9 +1361,6 @@ async function handleComboChatInner({
          (pinnedLockWaitMs > 0 ? pinnedLockWaitMs + PINNED_LOCK_WAIT_SLACK_MS : 0)
      ),
    };
@@ -191,7 +197,7 @@ index 67b15a1a..d7b508d0 100644
    const state: AttemptLoopState = {
      orderedTargets,
      fallbackCount: 0,
-@@ -1389,7 +1411,9 @@ async function handleComboChatInner({
+@@ -1421,7 +1443,9 @@ async function handleComboChatInner({
      evaluateGates: evaluateExecuteTargetGates,
      executeAttempt: executeTargetAttempt,
      compatRejectedTargets,
@@ -201,229 +207,20 @@ index 67b15a1a..d7b508d0 100644
  
    // FASE 2.1: acquire the per-connection concurrency slot for the selected
    // quota-share target once, around the whole dispatch (including any
-diff --git a/open-sse/services/combo/dispatchPrelude.ts b/open-sse/services/combo/dispatchPrelude.ts
-index 908452db..83629bef 100644
---- a/open-sse/services/combo/dispatchPrelude.ts
-+++ b/open-sse/services/combo/dispatchPrelude.ts
-@@ -80,6 +80,7 @@ import type {
-   SingleModelTarget,
- } from "./types.ts";
- import type { PerTargetAdmissionHook } from "../admission/types.ts";
-+import type { CompletedTargetAttempt } from "./attemptLoopTypes.ts";
- 
- type ComboSetupConfig = ReturnType<typeof resolveComboSetupConfig>;
- type RunCombo = (options: HandleComboChatOptions) => Promise<Response>;
-@@ -240,11 +241,6 @@ export function buildDefaultNesting(
-   );
- }
- 
--/** True once the client went away while pre-content transport recovery is in charge. */
--function recoveryAborted(recovery: boolean | undefined, signal?: AbortSignal | null): boolean {
--  return recovery === true && signal?.aborted === true;
--}
--
- /**
-  * Decide whether the honored pin's response is good enough to return as-is.
-  * Returns the response to serve it, or null to fall through to the combo
-@@ -260,6 +256,9 @@ async function evaluatePinnedResponse(args: {
-   log: ComboLogger;
-   preContentTransportRecovery?: boolean;
-   signal?: AbortSignal | null;
-+  onFallback?: (
-+    facts: Pick<CompletedTargetAttempt, "failure" | "quality" | "agenticStall">
-+  ) => void;
- }): Promise<Response | null> {
-   const {
-     body,
-@@ -279,12 +278,12 @@ async function evaluatePinnedResponse(args: {
-       clientRequestedStream,
-       log,
-       config.responseValidation,
--      preContentTransportRecovery ? signal : null,
-+      signal,
-       await isTrustedEmptyTurn(parseModel(pinnedModel).provider, pinnedResult),
-       preContentTransportRecovery
-     );
-     releaseQualityClone(pinnedClone, pinnedResult, pinnedQuality);
--    if (recoveryAborted(preContentTransportRecovery, signal)) {
-+    if (signal?.aborted) {
-       void pinnedQuality.clonedResponse?.body?.cancel().catch(() => {});
-       releaseRejectedQualityResponse(pinnedClone, pinnedResult);
-       return errorResponse(499, "Client disconnected");
-@@ -300,18 +299,23 @@ async function evaluatePinnedResponse(args: {
-         log,
-       }));
-     if (pinnedQuality.valid && !pinnedStalled) return pinnedResult;
--    releaseRejectedQualityResponse(pinnedClone, pinnedResult);
-+    if (!pinnedStalled || !args.onFallback) {
-+      releaseRejectedQualityResponse(pinnedClone, pinnedResult);
-+    }
-+    args.onFallback?.({
-+      quality: {
-+        valid: pinnedQuality.valid,
-+        reason: pinnedQuality.reason,
-+        upstreamFailure: pinnedQuality.upstreamFailure,
-+      },
-+      agenticStall: pinnedStalled,
-+    });
-     log.warn(
-       "COMBO",
-       `Pinned model ${pinnedModel} returned 200 but ${pinnedStalled ? AGENTIC_STALL_COMBO_REASON : `failed quality check: ${pinnedQuality.reason}`}, falling through to combo retry/fallback`
-     );
-     return null;
-   }
--  if (
--    pinnedResult.status === 503 &&
--    isLocalProcessPressureResponse(pinnedResult, (await readAttemptFailure(pinnedResult)).errorBody)
--  )
--    return pinnedResult;
-   const pinnedStatus = pinnedResult.status || 500;
-   // 402 must fall through like 401: handleNoCredentials() surfaces a
-   // credits-exhausted account as 402 (#12441 kept 401 for expired/banned), and
-@@ -321,6 +325,17 @@ async function evaluatePinnedResponse(args: {
-   if (![401, 402, 408, 429, 500, 502, 503, 504].includes(pinnedStatus)) {
-     return pinnedResult;
-   }
-+  const failure = await readAttemptFailure(pinnedResult, { log, modelStr: pinnedModel });
-+  if (signal?.aborted) {
-+    releaseRejectedQualityResponse(pinnedResult, pinnedResult);
-+    return errorResponse(499, "Client disconnected");
-+  }
-+  if (
-+    pinnedResult.status === 503 &&
-+    isLocalProcessPressureResponse(pinnedResult, failure.errorBody)
-+  )
-+    return pinnedResult;
-+  args.onFallback?.({ failure });
-   log.warn(
-     "COMBO",
-     `Pinned model ${pinnedModel} failed (${pinnedStatus}), falling through to combo retry/fallback`
-@@ -376,6 +391,7 @@ async function dispatchHonoredPin(args: {
-   log: ComboLogger;
-   preContentTransportRecovery: boolean;
-   signal?: AbortSignal | null;
-+  onFallbackAttempt?: (attempt: CompletedTargetAttempt) => void;
- }): Promise<Response | null> {
-   const {
-     body,
-@@ -390,13 +406,28 @@ async function dispatchHonoredPin(args: {
-     preContentTransportRecovery,
-     signal,
-   } = args;
-+  const startedAt = Date.now();
-+  const pinnedTarget = comboTargets.find((target) => target.modelStr === pinnedModel);
-+  const parsedPin = parseModel(pinnedModel);
-+  const target: ResolvedComboTarget = {
-+    kind: "model",
-+    stepId: pinnedModel,
-+    executionKey: pinnedModel,
-+    modelStr: pinnedModel,
-+    provider: parsedPin.provider || "unknown",
-+    providerId: parsedPin.provider || null,
-+    weight: 1,
-+    label: null,
-+    ...pinnedTarget,
-+    connectionId: connectionBinding.connectionId ?? null,
-+    allowedConnectionIds: connectionBinding.allowedConnectionIds ?? null,
-+  };
-   let pinnedResult: Response | null = null;
-   try {
-     // #5501: the combo system_message also expands on the pinned context path —
-     // a session pin bypasses the main loop, so without this the template would
-     // go literal from the second in-session request on. Target context comes
-     // from the pinned model's resolved combo target when available.
--    const pinnedTarget = comboTargets.find((t) => t.modelStr === pinnedModel);
-     const pinnedBody = expandComboSystemPromptIfPresent(body, combo, {
-       modelId: pinnedModel,
-       providerId: pinnedTarget && pinnedTarget.provider !== "unknown" ? pinnedTarget.provider : "",
-@@ -406,21 +437,21 @@ async function dispatchHonoredPin(args: {
-           : "",
-       fingerprint: pinnedTarget ? (resolveTargetFingerprint(pinnedTarget) ?? "") : "",
-     });
--    if (recoveryAborted(preContentTransportRecovery, signal))
--      return errorResponse(499, "Client disconnected");
-+    if (signal?.aborted) return errorResponse(499, "Client disconnected");
-     pinnedResult = await handleSingleModelWithTimeout(pinnedBody, pinnedModel, {
-       ...connectionBinding,
-       modelPinned: true,
-+      ...(signal ? { modelAbortSignal: signal } : {}),
-     } as SingleModelTarget);
-   } catch (pinErr) {
--    if (recoveryAborted(preContentTransportRecovery, signal))
--      return errorResponse(499, "Client disconnected");
-+    if (signal?.aborted) return errorResponse(499, "Client disconnected");
-+    pinnedResult = errorResponse(502, pinErr instanceof Error ? pinErr.message : String(pinErr));
-     log.warn(
-       "COMBO",
-       `Pinned model ${pinnedModel} threw error: ${pinErr instanceof Error ? pinErr.message : String(pinErr)}, falling through to combo retry/fallback`
-     );
-   }
--  if (recoveryAborted(preContentTransportRecovery, signal)) {
-+  if (signal?.aborted) {
-     if (pinnedResult) releaseRejectedQualityResponse(pinnedResult, pinnedResult);
-     return errorResponse(499, "Client disconnected");
-   }
-@@ -435,6 +466,15 @@ async function dispatchHonoredPin(args: {
-       log,
-       preContentTransportRecovery,
-       signal,
-+      onFallback: args.onFallbackAttempt
-+        ? (facts) =>
-+            args.onFallbackAttempt!({
-+              target,
-+              response: pinnedResult!,
-+              startedAt,
-+              ...facts,
-+            })
-+        : undefined,
-     });
-     return accepted;
-   }
-@@ -458,6 +498,7 @@ export async function tryPinnedModelDispatch(args: {
-   hiddenModelsByProvider?: HiddenModelsByProvider;
-   preContentTransportRecovery?: boolean;
-   signal?: AbortSignal | null;
-+  onFallbackAttempt?: (attempt: CompletedTargetAttempt) => void;
- }): Promise<Response | null> {
-   const {
-     body,
-@@ -483,8 +524,7 @@ export async function tryPinnedModelDispatch(args: {
-   const preContentTransportRecovery =
-     clientRequestedStream && args.preContentTransportRecovery === true;
-   const signal = args.signal;
--  if (recoveryAborted(preContentTransportRecovery, signal))
--    return errorResponse(499, "Client disconnected");
-+  if (signal?.aborted) return errorResponse(499, "Client disconnected");
-   const haveFullCombos = Array.isArray(allCombos) ? allCombos.length > 0 : !!allCombos;
-   // Eagerly resolve the combo's targets once (used for the pin-validity check AND
-   // #5501 template expansion). A non-authoritative allCombos (empty/missing)
-@@ -551,10 +591,12 @@ export async function tryPinnedModelDispatch(args: {
-       log,
-       preContentTransportRecovery,
-       signal,
-+      onFallbackAttempt: args.onFallbackAttempt,
-     });
-     if (honored) return honored;
-     // Fall through to the target iteration loop below — retries and sibling
-     // models will be tried via the normal combo machinery.
-+    return null;
-   }
-   log.warn(
-     "COMBO",
 diff --git a/open-sse/services/combo/attemptLoopTypes.ts b/open-sse/services/combo/attemptLoopTypes.ts
-index e6816200..d754b86d 100644
+index 58c46947..fa530c7f 100644
 --- a/open-sse/services/combo/attemptLoopTypes.ts
 +++ b/open-sse/services/combo/attemptLoopTypes.ts
-@@ -13,6 +13,8 @@ import type { ContextRelayConfig, UniversalHandoffConfig } from "../contextHando
- import type { ComboErrorEntry } from "./comboErrorAggregation.ts";
+@@ -14,6 +14,8 @@ import type { ComboErrorEntry } from "./comboErrorAggregation.ts";
  import type { ResetWindowConfig } from "./quotaScoring.ts";
+ import type { ReasoningCheckpoint } from "./reasoningCheckpoint.ts";
  import type { ResponseValidationConfig } from "./responseValidation.ts";
 +import type { AttemptFailure } from "./attemptFailure.ts";
 +import type { ResponseQualityResult } from "./validateQuality.ts";
  import type { ApplyStickinessResult } from "./sessionStickiness.ts";
  import type {
    ComboLike,
-@@ -25,6 +27,18 @@ import type {
+@@ -26,6 +28,18 @@ import type {
  
  export type ExecuteTargetResult = { ok: boolean; response?: Response } | null;
  
@@ -442,7 +239,16 @@ index e6816200..d754b86d 100644
  export type AttemptLoopState = {
    orderedTargets: ResolvedComboTarget[];
    fallbackCount: number;
-@@ -157,4 +171,6 @@ export interface ExecuteTargetAttemptOptions {
+@@ -46,6 +60,8 @@ export type AttemptLoopState = {
+   transientRateLimitedProviders: Set<string>;
+   /** Durable exhaustion carried across set retries (quota, credits, auth). */
+   durableExhaustedProviders?: Set<string>;
++  /** Native provider-wide exhaustion reported by a completed union pin. Its synthetic step is not an intentional duplicate-model retry. */
++  completedUnionExhaustedProvider?: string;
+   /** Durable exhaustion carried across set retries, keyed `provider:connectionId`. */
+   durableExhaustedConnections?: Set<string>;
+   abortControllers: Map<number, AbortController>;
+@@ -163,4 +179,6 @@ export interface ExecuteTargetAttemptOptions {
    targetForAttempt: ResolvedComboTarget;
    profile: unknown;
    protectedPriorityTarget: boolean;
@@ -450,7 +256,7 @@ index e6816200..d754b86d 100644
 +  completedAttempt?: CompletedTargetAttempt;
  }
 diff --git a/open-sse/services/combo/comboAttemptLoop.ts b/open-sse/services/combo/comboAttemptLoop.ts
-index 2148317e..c7c3dec5 100644
+index a74f544f..338126e1 100644
 --- a/open-sse/services/combo/comboAttemptLoop.ts
 +++ b/open-sse/services/combo/comboAttemptLoop.ts
 @@ -9,6 +9,7 @@ import {
@@ -461,7 +267,7 @@ index 2148317e..c7c3dec5 100644
  } from "../accountFallback.ts";
  import {
    getCachedProviderConnectionById,
-@@ -68,7 +69,14 @@ import type { ResolvedComboTarget } from "./types.ts";
+@@ -69,7 +70,14 @@ import type { ResolvedComboTarget } from "./types.ts";
  import { buildComboDiag } from "./executeTargetClassify.ts";
  import { attemptCompatRejectedFallback } from "./comboCompatFallback.ts";
  import { isProviderInCooldown } from "../providerCooldownTracker.ts";
@@ -477,7 +283,7 @@ index 2148317e..c7c3dec5 100644
  import { getStrategyTraits } from "./strategyRegistry.ts";
  import { resolveSkippedConnectionCooldownTerminal } from "./skippedConnectionCooldown.ts";
  
-@@ -205,6 +213,8 @@ export type DispatchWithCooldownRetryExtra = {
+@@ -206,6 +214,8 @@ export type DispatchWithCooldownRetryExtra = {
    comboCooldownBudgetLeftMs: { current: number };
    evaluateGates: typeof evaluateExecuteTargetGates;
    executeAttempt: typeof executeTargetAttempt;
@@ -486,7 +292,7 @@ index 2148317e..c7c3dec5 100644
    /**
     * #6238 last-resort tier: the targets the compat pre-filter rejected. Probed
     * only when no compat-kept target was ever dispatched — the same guard the
-@@ -235,6 +245,14 @@ export async function dispatchWithCooldownRetry(opts: {
+@@ -236,6 +246,14 @@ export async function dispatchWithCooldownRetry(opts: {
    extra: DispatchWithCooldownRetryExtra;
  }): Promise<Response> {
    const { state, deps, extra } = opts;
@@ -501,7 +307,15 @@ index 2148317e..c7c3dec5 100644
    // #7360: persist lastStatus/earliestRetryAfter across set retries; reset
    // only on a fresh dispatch (including cooldown-aware re-dispatch).
    state.lastError = null;
-@@ -268,6 +286,7 @@ export async function dispatchWithCooldownRetry(opts: {
+@@ -261,6 +279,7 @@ export async function dispatchWithCooldownRetry(opts: {
+       const durableConnections =
+         setTry === 0 ? new Set<string>() : (state.durableExhaustedConnections ?? new Set<string>());
+       state.durableExhaustedProviders = durableProviders;
++      if (setTry === 0) state.completedUnionExhaustedProvider = undefined;
+       state.durableExhaustedConnections = durableConnections;
+       state.exhaustedProviders = new Set<string>(durableProviders);
+       state.exhaustedConnections = new Set<string>(durableConnections);
+@@ -269,6 +288,7 @@ export async function dispatchWithCooldownRetry(opts: {
        state.earliestCircuitOpenRetryMs = 0;
        state.skippedConnectionCooldownUntil = undefined;
        if (setTry > 0) {
@@ -509,7 +323,7 @@ index 2148317e..c7c3dec5 100644
          deps.log.info(
            "COMBO",
            `All targets failed — retrying set (${setTry}/${extra.maxSetRetries})`
-@@ -280,7 +299,7 @@ export async function dispatchWithCooldownRetry(opts: {
+@@ -281,7 +301,7 @@ export async function dispatchWithCooldownRetry(opts: {
          }
        }
  
@@ -518,7 +332,7 @@ index 2148317e..c7c3dec5 100644
        // Fallbacks within this set try: one per ordered target abandoned before
        // the one that serves the request. Abandoning the FIRST target counts
        // too — it equals the index of the target that ends up serving, i.e. the
-@@ -310,7 +329,9 @@ export async function dispatchWithCooldownRetry(opts: {
+@@ -312,7 +332,9 @@ export async function dispatchWithCooldownRetry(opts: {
        // target loop stops launching new work; the existing state.comboExpired branch
        // returns the aggregated 504.
        const loopSafetyMs =
@@ -529,7 +343,7 @@ index 2148317e..c7c3dec5 100644
        let loopSafetyFired = false;
        let loopSafetyTimer: ReturnType<typeof setTimeout> | null = null;
        const loopSafetyPromise = new Promise<Response>((resolve) => {
-@@ -388,7 +409,28 @@ export async function dispatchWithCooldownRetry(opts: {
+@@ -390,7 +412,28 @@ export async function dispatchWithCooldownRetry(opts: {
        }
  
        const executeTarget = async (i: number): Promise<ExecuteTargetResult> => {
@@ -557,17 +371,17 @@ index 2148317e..c7c3dec5 100644
 +            }
 +          : await extra.evaluateGates({ index: i, state, deps });
          if (gate.kind === "skip") return gate.result;
-         return extra.executeAttempt({
+         const attempted = await extra.executeAttempt({
            index: i,
-@@ -406,6 +448,7 @@ export async function dispatchWithCooldownRetry(opts: {
+@@ -408,6 +451,7 @@ export async function dispatchWithCooldownRetry(opts: {
            targetForAttempt: gate.targetForAttempt,
            profile: gate.profile,
            protectedPriorityTarget: gate.protectedPriorityTarget,
 +          completedAttempt,
          });
-       };
- 
-@@ -675,6 +718,7 @@ export async function dispatchWithCooldownRetry(opts: {
+         return wrapComboAttemptForResume(attempted, {
+           index: i,
+@@ -685,6 +729,7 @@ export async function dispatchWithCooldownRetry(opts: {
              0,
              extra.comboCooldownBudgetLeftMs.current - circuitOpenWait.waitMs
            );
@@ -575,7 +389,7 @@ index 2148317e..c7c3dec5 100644
            return dispatchWithCooldownRetry({ state, deps, extra });
          }
          // #16319: a model-scoped cooldown is not a circuit-open skip. With zero
-@@ -711,6 +755,7 @@ export async function dispatchWithCooldownRetry(opts: {
+@@ -721,6 +766,7 @@ export async function dispatchWithCooldownRetry(opts: {
              0,
              extra.comboCooldownBudgetLeftMs.current - modelLockWait.waitMs
            );
@@ -583,7 +397,7 @@ index 2148317e..c7c3dec5 100644
            return dispatchWithCooldownRetry({ state, deps, extra });
          }
        }
-@@ -910,6 +955,7 @@ export async function dispatchWithCooldownRetry(opts: {
+@@ -920,6 +966,7 @@ export async function dispatchWithCooldownRetry(opts: {
              0,
              extra.comboCooldownBudgetLeftMs.current - decision.waitMs
            );
@@ -591,150 +405,13 @@ index 2148317e..c7c3dec5 100644
            return dispatchWithCooldownRetry({ state, deps, extra });
          }
        }
-@@ -979,5 +1025,6 @@ export async function dispatchWithCooldownRetry(opts: {
+@@ -989,5 +1036,6 @@ export async function dispatchWithCooldownRetry(opts: {
        clearTimeout(activeLoopSafetyTimer);
        activeLoopSafetyTimer = null;
      }
 +    if (completedPin) void completedPin.response.body?.cancel().catch(() => {});
    }
  }
-diff --git a/open-sse/services/combo/executeTargetAttempt.ts b/open-sse/services/combo/executeTargetAttempt.ts
-index 25250c3e..dccc4cfa 100644
---- a/open-sse/services/combo/executeTargetAttempt.ts
-+++ b/open-sse/services/combo/executeTargetAttempt.ts
-@@ -85,6 +85,7 @@ import {
-   validateResponseQuality,
-   releaseQualityClone,
-   releaseRejectedQualityResponse,
-+  type ResponseQualityResult,
- } from "./validateQuality.ts";
- import { isTrustedEmptyTurn } from "./emptyTurnTrust.ts";
- import { getEmptyTurnDiagnostics } from "../../utils/emptyTurnPolicy.ts";
-@@ -175,8 +176,10 @@ export async function executeTargetAttempt(
-     deps.clientRequestedStream && deps.resilienceSettings.streamRecovery.enabled === true;
-   // Retry loop for transient errors
-   for (let retry = 0; retry <= deps.maxRetries; retry++) {
-+    const completed = retry === 0 ? opts.completedAttempt : undefined;
-     // Fix #1681: Bail out immediately if the client has disconnected
-     if (deps.signal?.aborted) {
-+      if (completed) releaseRejectedQualityResponse(completed.response, completed.response);
-       deps.log.info("COMBO", `Client disconnected — aborting combo loop before model ${modelStr}`);
-       return { ok: false, response: errorResponse(499, "Client disconnected") };
-     }
-@@ -201,7 +204,8 @@ export async function executeTargetAttempt(
-       deps.config.zeroLatencyOptimizationsEnabled === true &&
-       deps.config.predictiveTtftMs &&
-       deps.config.predictiveTtftMs > 0 &&
--      retry === 0
-+      retry === 0 &&
-+      !completed
-     ) {
-       const cMetrics = getComboMetrics(deps.combo.name);
-       if (cMetrics) {
-@@ -372,12 +376,14 @@ export async function executeTargetAttempt(
-       }
-       if (state.comboExpired || targetSignal?.aborted) return null;
-     }
--    const result = await deps.handleSingleModelWithTimeout(attemptBody, modelStr, {
--      ...targetForAttempt,
--      emptyTurnConnectionId,
--      effectiveComboStrategy: deps.strategy,
--      failoverBeforeRetry: deps.config.failoverBeforeRetry,
--    });
-+    const result =
-+      completed?.response ??
-+      (await deps.handleSingleModelWithTimeout(attemptBody, modelStr, {
-+        ...targetForAttempt,
-+        emptyTurnConnectionId,
-+        effectiveComboStrategy: deps.strategy,
-+        failoverBeforeRetry: deps.config.failoverBeforeRetry,
-+      }));
- 
-     if (preContentTransportRecovery && deps.signal?.aborted) {
-       releaseRejectedQualityResponse(result, result);
-@@ -408,24 +414,26 @@ export async function executeTargetAttempt(
-       // Clone BEFORE quality check — validateResponseQuality reads the body
-       // via getReader() which locks the stream. The clone's body is consumed
-       // by the quality check; the original stays unlocked for piping.
--      const qualityClone = cloneForQuality(result);
--      const quality = await validateResponseQuality(
--        qualityClone,
--        deps.clientRequestedStream,
--        deps.log,
--        deps.config.responseValidation as ResponseValidationConfig | null | undefined,
--        targetSignal
--          ? preContentTransportRecovery
--            ? AbortSignal.any(
--                [deps.signal, targetSignal].filter((signal): signal is AbortSignal => !!signal)
--              )
--            : targetSignal
--          : preContentTransportRecovery
--            ? deps.signal
--            : null,
--        await isTrustedEmptyTurn(provider, result, target.connectionId),
--        preContentTransportRecovery
--      );
-+      const qualityClone = completed?.quality ? result : cloneForQuality(result);
-+      const quality: ResponseQualityResult =
-+        completed?.quality ??
-+        (await validateResponseQuality(
-+          qualityClone,
-+          deps.clientRequestedStream,
-+          deps.log,
-+          deps.config.responseValidation as ResponseValidationConfig | null | undefined,
-+          targetSignal
-+            ? preContentTransportRecovery
-+              ? AbortSignal.any(
-+                  [deps.signal, targetSignal].filter((signal): signal is AbortSignal => !!signal)
-+                )
-+              : targetSignal
-+            : preContentTransportRecovery
-+              ? deps.signal
-+              : null,
-+          await isTrustedEmptyTurn(provider, result, target.connectionId),
-+          preContentTransportRecovery
-+        ));
-       releaseQualityClone(qualityClone, result, quality);
-       if (preContentTransportRecovery && deps.signal?.aborted) {
-         void quality.clonedResponse?.body?.cancel().catch(() => {});
-@@ -557,14 +565,17 @@ export async function executeTargetAttempt(
- 
-       // #13954 (opt-in): a quality-valid 200 that narrates instead of calling the next tool.
-       if (
--        await isAgenticStallComboAttempt({
-+        (completed?.agenticStall &&
-+          !protectedPriorityTarget &&
-+          i + 1 < state.orderedTargets.length) ||
-+        (await isAgenticStallComboAttempt({
-           body: deps.body,
-           result,
-           modelStr,
-           hasNextTarget: i + 1 < state.orderedTargets.length,
-           protectedPriorityTarget,
-           log: deps.log,
--        })
-+        }))
-       ) {
-         recordAgenticStallAttempt({
-           result,
-@@ -814,7 +825,8 @@ export async function executeTargetAttempt(
-       return { ok: true, response: result };
-     }
- 
--    const failure = await readAttemptFailure(result, { log: deps.log, modelStr });
-+    const failure =
-+      completed?.failure ?? (await readAttemptFailure(result, { log: deps.log, modelStr }));
-     const { errorText, errorBody, structuredError } = failure;
-     // Return the original verdict before retry hints, health or affinity mutations.
-     // The attempt loop treats this as fatal and cancels already-running hedges.
-@@ -978,6 +990,7 @@ export async function executeTargetAttempt(
-     const { cooldownMs } = fallbackResult;
-     const targetFailure = applyComboTargetExhaustion(target, {
-       result,
-+      inferProviderWhenUnbound: completed?.unidentifiedConnection ? false : undefined,
-       fallbackResult,
-       errorText,
-       rawModel,
 diff --git a/open-sse/services/combo/contextPinAttempt.ts b/open-sse/services/combo/contextPinAttempt.ts
 new file mode 100644
 index 00000000..8ff51925
@@ -829,8 +506,406 @@ index 00000000..8ff51925
 +    throw error;
 +  }
 +}
+diff --git a/open-sse/services/combo/dispatchPrelude.ts b/open-sse/services/combo/dispatchPrelude.ts
+index ca3712b2..a36e6923 100644
+--- a/open-sse/services/combo/dispatchPrelude.ts
++++ b/open-sse/services/combo/dispatchPrelude.ts
+@@ -82,6 +82,7 @@ import type {
+   SingleModelTarget,
+ } from "./types.ts";
+ import type { PerTargetAdmissionHook } from "../admission/types.ts";
++import type { CompletedTargetAttempt } from "./attemptLoopTypes.ts";
+ 
+ type ComboSetupConfig = ReturnType<typeof resolveComboSetupConfig>;
+ type RunCombo = (options: HandleComboChatOptions) => Promise<Response>;
+@@ -382,11 +383,6 @@ export function buildDefaultNesting(
+   );
+ }
+ 
+-/** True once the client went away while pre-content transport recovery is in charge. */
+-function recoveryAborted(recovery: boolean | undefined, signal?: AbortSignal | null): boolean {
+-  return recovery === true && signal?.aborted === true;
+-}
+-
+ /**
+  * Decide whether the honored pin's response is good enough to return as-is.
+  * Returns the response to serve it, or null to fall through to the combo
+@@ -402,6 +398,9 @@ async function evaluatePinnedResponse(args: {
+   log: ComboLogger;
+   preContentTransportRecovery?: boolean;
+   signal?: AbortSignal | null;
++  onFallback?: (
++    facts: Pick<CompletedTargetAttempt, "failure" | "quality" | "agenticStall">
++  ) => void;
+ }): Promise<Response | null> {
+   const {
+     body,
+@@ -421,12 +420,12 @@ async function evaluatePinnedResponse(args: {
+       clientRequestedStream,
+       log,
+       config.responseValidation,
+-      preContentTransportRecovery ? signal : null,
++      signal,
+       await isTrustedEmptyTurn(parseModel(pinnedModel).provider, pinnedResult),
+       preContentTransportRecovery
+     );
+     releaseQualityClone(pinnedClone, pinnedResult, pinnedQuality);
+-    if (recoveryAborted(preContentTransportRecovery, signal)) {
++    if (signal?.aborted) {
+       void pinnedQuality.clonedResponse?.body?.cancel().catch(() => {});
+       releaseRejectedQualityResponse(pinnedClone, pinnedResult);
+       return errorResponse(499, "Client disconnected");
+@@ -442,18 +441,23 @@ async function evaluatePinnedResponse(args: {
+         log,
+       }));
+     if (pinnedQuality.valid && !pinnedStalled) return pinnedResult;
+-    releaseRejectedQualityResponse(pinnedClone, pinnedResult);
++    if (!pinnedStalled || !args.onFallback) {
++      releaseRejectedQualityResponse(pinnedClone, pinnedResult);
++    }
++    args.onFallback?.({
++      quality: {
++        valid: pinnedQuality.valid,
++        reason: pinnedQuality.reason,
++        upstreamFailure: pinnedQuality.upstreamFailure,
++      },
++      agenticStall: pinnedStalled,
++    });
+     log.warn(
+       "COMBO",
+       `Pinned model ${pinnedModel} returned 200 but ${pinnedStalled ? AGENTIC_STALL_COMBO_REASON : `failed quality check: ${pinnedQuality.reason}`}, falling through to combo retry/fallback`
+     );
+     return null;
+   }
+-  if (
+-    pinnedResult.status === 503 &&
+-    isLocalProcessPressureResponse(pinnedResult, (await readAttemptFailure(pinnedResult)).errorBody)
+-  )
+-    return pinnedResult;
+   const pinnedStatus = pinnedResult.status || 500;
+   // 402 must fall through like 401: handleNoCredentials() surfaces a
+   // credits-exhausted account as 402 (#12441 kept 401 for expired/banned), and
+@@ -463,6 +467,17 @@ async function evaluatePinnedResponse(args: {
+   if (![401, 402, 408, 429, 500, 502, 503, 504].includes(pinnedStatus)) {
+     return pinnedResult;
+   }
++  const failure = await readAttemptFailure(pinnedResult, { log, modelStr: pinnedModel });
++  if (signal?.aborted) {
++    releaseRejectedQualityResponse(pinnedResult, pinnedResult);
++    return errorResponse(499, "Client disconnected");
++  }
++  if (
++    pinnedResult.status === 503 &&
++    isLocalProcessPressureResponse(pinnedResult, failure.errorBody)
++  )
++    return pinnedResult;
++  args.onFallback?.({ failure });
+   log.warn(
+     "COMBO",
+     `Pinned model ${pinnedModel} failed (${pinnedStatus}), falling through to combo retry/fallback`
+@@ -518,6 +533,7 @@ async function dispatchHonoredPin(args: {
+   log: ComboLogger;
+   preContentTransportRecovery: boolean;
+   signal?: AbortSignal | null;
++  onFallbackAttempt?: (attempt: CompletedTargetAttempt) => void;
+ }): Promise<Response | null> {
+   const {
+     body,
+@@ -532,13 +548,28 @@ async function dispatchHonoredPin(args: {
+     preContentTransportRecovery,
+     signal,
+   } = args;
++  const startedAt = Date.now();
++  const pinnedTarget = comboTargets.find((target) => target.modelStr === pinnedModel);
++  const parsedPin = parseModel(pinnedModel);
++  const target: ResolvedComboTarget = {
++    kind: "model",
++    stepId: pinnedModel,
++    executionKey: pinnedModel,
++    modelStr: pinnedModel,
++    provider: parsedPin.provider || "unknown",
++    providerId: parsedPin.provider || null,
++    weight: 1,
++    label: null,
++    ...pinnedTarget,
++    connectionId: connectionBinding.connectionId ?? null,
++    allowedConnectionIds: connectionBinding.allowedConnectionIds ?? null,
++  };
+   let pinnedResult: Response | null = null;
+   try {
+     // #5501: the combo system_message also expands on the pinned context path —
+     // a session pin bypasses the main loop, so without this the template would
+     // go literal from the second in-session request on. Target context comes
+     // from the pinned model's resolved combo target when available.
+-    const pinnedTarget = comboTargets.find((t) => t.modelStr === pinnedModel);
+     const pinnedBody = expandComboSystemPromptIfPresent(body, combo, {
+       modelId: pinnedModel,
+       providerId: pinnedTarget && pinnedTarget.provider !== "unknown" ? pinnedTarget.provider : "",
+@@ -548,21 +579,21 @@ async function dispatchHonoredPin(args: {
+           : "",
+       fingerprint: pinnedTarget ? (resolveTargetFingerprint(pinnedTarget) ?? "") : "",
+     });
+-    if (recoveryAborted(preContentTransportRecovery, signal))
+-      return errorResponse(499, "Client disconnected");
++    if (signal?.aborted) return errorResponse(499, "Client disconnected");
+     pinnedResult = await handleSingleModelWithTimeout(pinnedBody, pinnedModel, {
+       ...connectionBinding,
+       modelPinned: true,
++      ...(signal ? { modelAbortSignal: signal } : {}),
+     } as SingleModelTarget);
+   } catch (pinErr) {
+-    if (recoveryAborted(preContentTransportRecovery, signal))
+-      return errorResponse(499, "Client disconnected");
++    if (signal?.aborted) return errorResponse(499, "Client disconnected");
++    pinnedResult = errorResponse(502, pinErr instanceof Error ? pinErr.message : String(pinErr));
+     log.warn(
+       "COMBO",
+       `Pinned model ${pinnedModel} threw error: ${pinErr instanceof Error ? pinErr.message : String(pinErr)}, falling through to combo retry/fallback`
+     );
+   }
+-  if (recoveryAborted(preContentTransportRecovery, signal)) {
++  if (signal?.aborted) {
+     if (pinnedResult) releaseRejectedQualityResponse(pinnedResult, pinnedResult);
+     return errorResponse(499, "Client disconnected");
+   }
+@@ -577,6 +608,15 @@ async function dispatchHonoredPin(args: {
+       log,
+       preContentTransportRecovery,
+       signal,
++      onFallback: args.onFallbackAttempt
++        ? (facts) =>
++            args.onFallbackAttempt!({
++              target,
++              response: pinnedResult!,
++              startedAt,
++              ...facts,
++            })
++        : undefined,
+     });
+     return accepted;
+   }
+@@ -616,6 +656,7 @@ export async function tryPinnedModelDispatch(args: {
+   preContentTransportRecovery?: boolean;
+   enforceComboMembership?: boolean;
+   signal?: AbortSignal | null;
++  onFallbackAttempt?: (attempt: CompletedTargetAttempt) => void;
+ }): Promise<Response | null> {
+   const {
+     body,
+@@ -643,8 +684,7 @@ export async function tryPinnedModelDispatch(args: {
+   const preContentTransportRecovery =
+     clientRequestedStream && args.preContentTransportRecovery === true;
+   const signal = args.signal;
+-  if (recoveryAborted(preContentTransportRecovery, signal))
+-    return errorResponse(499, "Client disconnected");
++  if (signal?.aborted) return errorResponse(499, "Client disconnected");
+   const haveFullCombos = Array.isArray(allCombos) ? allCombos.length > 0 : !!allCombos;
+   // Eagerly resolve the combo's targets once (used for the pin-validity check AND
+   // #5501 template expansion). A non-authoritative allCombos (empty/missing)
+@@ -727,10 +767,12 @@ export async function tryPinnedModelDispatch(args: {
+       log,
+       preContentTransportRecovery,
+       signal,
++      onFallbackAttempt: args.onFallbackAttempt,
+     });
+     if (honored) return honored;
+     // Fall through to the target iteration loop below — retries and sibling
+     // models will be tried via the normal combo machinery.
++    return null;
+   }
+   log.warn(
+     "COMBO",
+diff --git a/open-sse/services/combo/executeTargetAttempt.ts b/open-sse/services/combo/executeTargetAttempt.ts
+index 4d591693..883f4b49 100644
+--- a/open-sse/services/combo/executeTargetAttempt.ts
++++ b/open-sse/services/combo/executeTargetAttempt.ts
+@@ -85,6 +85,7 @@ import {
+   validateResponseQuality,
+   releaseQualityClone,
+   releaseRejectedQualityResponse,
++  type ResponseQualityResult,
+ } from "./validateQuality.ts";
+ import { isTrustedEmptyTurn } from "./emptyTurnTrust.ts";
+ import { getEmptyTurnDiagnostics } from "../../utils/emptyTurnPolicy.ts";
+@@ -177,8 +178,10 @@ export async function executeTargetAttempt(
+     deps.clientRequestedStream && deps.resilienceSettings.streamRecovery.enabled === true;
+   // Retry loop for transient errors
+   for (let retry = 0; retry <= deps.maxRetries; retry++) {
++    const completed = retry === 0 ? opts.completedAttempt : undefined;
+     // Fix #1681: Bail out immediately if the client has disconnected
+     if (deps.signal?.aborted) {
++      if (completed) releaseRejectedQualityResponse(completed.response, completed.response);
+       deps.log.info("COMBO", `Client disconnected — aborting combo loop before model ${modelStr}`);
+       return { ok: false, response: errorResponse(499, "Client disconnected") };
+     }
+@@ -203,7 +206,8 @@ export async function executeTargetAttempt(
+       deps.config.zeroLatencyOptimizationsEnabled === true &&
+       deps.config.predictiveTtftMs &&
+       deps.config.predictiveTtftMs > 0 &&
+-      retry === 0
++      retry === 0 &&
++      !completed
+     ) {
+       const cMetrics = getComboMetrics(deps.combo.name);
+       if (cMetrics) {
+@@ -380,12 +384,14 @@ export async function executeTargetAttempt(
+       effectiveComboStrategy: deps.strategy,
+       failoverBeforeRetry: deps.config.failoverBeforeRetry,
+     };
+-    const result = await dispatchHeldReasoning(
+-      opts,
+-      markCheckpointResumeBody(opts, attemptBody, dispatchTarget),
+-      modelStr,
+-      dispatchTarget
+-    );
++    const result =
++      completed?.response ??
++      (await dispatchHeldReasoning(
++        opts,
++        markCheckpointResumeBody(opts, attemptBody, dispatchTarget),
++        modelStr,
++        dispatchTarget
++      ));
+ 
+     if (preContentTransportRecovery && deps.signal?.aborted) {
+       releaseRejectedQualityResponse(result, result);
+@@ -416,24 +422,26 @@ export async function executeTargetAttempt(
+       // Clone BEFORE quality check — validateResponseQuality reads the body
+       // via getReader() which locks the stream. The clone's body is consumed
+       // by the quality check; the original stays unlocked for piping.
+-      const qualityClone = cloneForQuality(result);
+-      const quality = await validateResponseQuality(
+-        qualityClone,
+-        deps.clientRequestedStream,
+-        deps.log,
+-        deps.config.responseValidation as ResponseValidationConfig | null | undefined,
+-        targetSignal
+-          ? preContentTransportRecovery
+-            ? AbortSignal.any(
+-                [deps.signal, targetSignal].filter((signal): signal is AbortSignal => !!signal)
+-              )
+-            : targetSignal
+-          : preContentTransportRecovery
+-            ? deps.signal
+-            : null,
+-        await isTrustedEmptyTurn(provider, result, target.connectionId),
+-        preContentTransportRecovery
+-      );
++      const qualityClone = completed?.quality ? result : cloneForQuality(result);
++      const quality: ResponseQualityResult =
++        completed?.quality ??
++        (await validateResponseQuality(
++          qualityClone,
++          deps.clientRequestedStream,
++          deps.log,
++          deps.config.responseValidation as ResponseValidationConfig | null | undefined,
++          targetSignal
++            ? preContentTransportRecovery
++              ? AbortSignal.any(
++                  [deps.signal, targetSignal].filter((signal): signal is AbortSignal => !!signal)
++                )
++              : targetSignal
++            : preContentTransportRecovery
++              ? deps.signal
++              : null,
++          await isTrustedEmptyTurn(provider, result, target.connectionId),
++          preContentTransportRecovery
++        ));
+       releaseQualityClone(qualityClone, result, quality);
+       if (preContentTransportRecovery && deps.signal?.aborted) {
+         void quality.clonedResponse?.body?.cancel().catch(() => {});
+@@ -565,14 +573,17 @@ export async function executeTargetAttempt(
+ 
+       // #13954 (opt-in): a quality-valid 200 that narrates instead of calling the next tool.
+       if (
+-        await isAgenticStallComboAttempt({
++        (completed?.agenticStall &&
++          !protectedPriorityTarget &&
++          i + 1 < state.orderedTargets.length) ||
++        (await isAgenticStallComboAttempt({
+           body: deps.body,
+           result,
+           modelStr,
+           hasNextTarget: i + 1 < state.orderedTargets.length,
+           protectedPriorityTarget,
+           log: deps.log,
+-        })
++        }))
+       ) {
+         recordAgenticStallAttempt({
+           result,
+@@ -820,7 +831,8 @@ export async function executeTargetAttempt(
+       return { ok: true, response: result };
+     }
+ 
+-    const failure = await readAttemptFailure(result, { log: deps.log, modelStr });
++    const failure =
++      completed?.failure ?? (await readAttemptFailure(result, { log: deps.log, modelStr }));
+     const { errorText, errorBody, structuredError } = failure;
+     // Return the original verdict before retry hints, health or affinity mutations.
+     // The attempt loop treats this as fatal and cancels already-running hedges.
+@@ -984,6 +996,7 @@ export async function executeTargetAttempt(
+     const { cooldownMs } = fallbackResult;
+     const targetFailure = applyComboTargetExhaustion(target, {
+       result,
++      inferProviderWhenUnbound: completed?.unidentifiedConnection ? false : undefined,
+       fallbackResult,
+       errorText,
+       rawModel,
+@@ -1023,6 +1036,9 @@ export async function executeTargetAttempt(
+         );
+       } else {
+         (state.durableExhaustedProviders ??= new Set()).add(durableExhaustion.provider);
++        if (completed?.unidentifiedConnection) {
++          state.completedUnionExhaustedProvider = durableExhaustion.provider;
++        }
+       }
+     }
+     deps.releaseStickyPinOnFailure(deps.sticky.messageHash, targetWithConnection.connectionId);
+diff --git a/open-sse/services/combo/executeTargetGates.ts b/open-sse/services/combo/executeTargetGates.ts
+index ea4ae0c9..11e54433 100644
+--- a/open-sse/services/combo/executeTargetGates.ts
++++ b/open-sse/services/combo/executeTargetGates.ts
+@@ -27,7 +27,7 @@ import { evaluateCliproxyPreflightGate } from "../../../src/lib/services/cliprox
+ import { lookupPositiveCap } from "./concurrencyCaps.ts";
+ import { recordComboDecision } from "./decisionTrace.ts";
+ import { recordPersistedSkipBypass } from "../comboMetrics.ts";
+-import { getRepeatAwareExhaustedSkipReason } from "./comboPredicates.ts";
++import { getExhaustedTargetSkipReason, getRepeatAwareExhaustedSkipReason } from "./comboPredicates.ts";
+ import { resolveAndRecordPersistedCooldown } from "./persistedConnectionCooldown.ts";
+ import { resolveQuotaExhaustionCutoffForTarget } from "./quotaExhaustionCutoff.ts";
+ import type { ProtectedPriorityStopCause } from "./protectedPriorityStopStatus.ts";
+@@ -259,13 +259,21 @@ export async function evaluateExecuteTargetGates(opts: {
+     }
+   }
+ 
+-  const exhaustedSkip = getRepeatAwareExhaustedSkipReason(
+-    target,
+-    i,
+-    state.orderedTargets,
+-    state.exhaustedProviders,
+-    state.exhaustedConnections
+-  );
++  // The completed union pin is a synthetic attempt, not an operator-configured
++  // repeat. When native classification says the whole provider is exhausted,
++  // keep that verdict rather than replaying the union's individual targets.
++  // Unidentified transient failures and genuine configured repeats keep the
++  // normal repeat-aware path.
++  const exhaustedSkip =
++    state.completedUnionExhaustedProvider === target.provider
++      ? getExhaustedTargetSkipReason(target, state.exhaustedProviders, state.exhaustedConnections)
++      : getRepeatAwareExhaustedSkipReason(
++          target,
++          i,
++          state.orderedTargets,
++          state.exhaustedProviders,
++          state.exhaustedConnections
++        );
+   if (exhaustedSkip) {
+     deps.log.info("COMBO", exhaustedSkip);
+     recordComboDecision(deps.traceInvocationId, {
 diff --git a/open-sse/services/combo/targetExhaustion.ts b/open-sse/services/combo/targetExhaustion.ts
-index 6618e8a1..6ed5847b 100644
+index 27a83d63..a119337c 100644
 --- a/open-sse/services/combo/targetExhaustion.ts
 +++ b/open-sse/services/combo/targetExhaustion.ts
 @@ -140,6 +140,8 @@ export type ApplyComboTargetExhaustionOptions = {
@@ -842,7 +917,7 @@ index 6618e8a1..6ed5847b 100644
    requestScopedFailure: boolean;
    sets: ComboExhaustionSets;
    log: ComboLogger;
-@@ -530,6 +532,7 @@ function markTransientOrConnectionLevel(
+@@ -548,6 +550,7 @@ function markTransientOrConnectionLevel(
      sets.transientRateLimitedProviders.add(provider);
    }
    markConnectionLevelExhaustion(target, {
@@ -850,7 +925,7 @@ index 6618e8a1..6ed5847b 100644
      result,
      errorText,
      sets,
-@@ -640,6 +643,7 @@ function markConnectionLevelExhaustion(
+@@ -658,6 +661,7 @@ function markConnectionLevelExhaustion(
      | "rawModel"
      | "requestScopedFailure"
      | "structuredError"
@@ -858,7 +933,7 @@ index 6618e8a1..6ed5847b 100644
    >
  ): void {
    const { result, errorText, sets, log, tag, rawModel, requestScopedFailure, structuredError } =
-@@ -681,7 +685,7 @@ function markConnectionLevelExhaustion(
+@@ -699,7 +703,7 @@ function markConnectionLevelExhaustion(
        tag,
        `Provider ${provider} connection ${connId} error (${result.status}) — marking for skip on remaining targets (#1731v2)`
      );

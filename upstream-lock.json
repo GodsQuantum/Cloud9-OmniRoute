@@ -1,7 +1,7 @@
 {
   "schema": "cloud9-omniroute-upstream-overlay-v2",
   "upstream_repo": "cheaper-inference/OmniRoute",
-  "stable_tag": "v3.8.54",
+  "stable_tag": "v3.8.55",
   "source_repo": "GodsQuantum/Cloud9-OmniRoute",
   "patches": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "overlays/apply-cloud9-source-compat.py",
-      "sha256": "7b8505cc52ba0e0e0f7129268a92b23b776ace7e4affd0741614c555a39f8470"
+      "sha256": "fa7c905b140505ce78b234b437221bf32850965d298a43b8421e7603eaaa1915"
     },
     {
       "file": "overlays/cleanroom-csp-forward.patch",
@@ -22,9 +22,14 @@
     },
     {
       "file": "overlays/context-pin-budget.patch",
-      "sha256": "804e52f9096e3837aaf6c2793168536373bb3f9e069291d33ad6bc5ce460a25a"
+      "sha256": "a03b2d785a004004e82675286d1170c18717c6cd94e7316c444315c5a377af6f"
+    },
+    {
+      "file": "overlays/responses-replay-usage.patch",
+      "sha256": "04e3a59195a09107fc4e14d688252dd6f8e967adb45b55d7d87f78eb79c4f314"
     }
   ],
   "build": "Official runner-web plus source-level overlays, strict provider env and Cloud9 assets",
-  "status": "candidate_ci_no_production_auto_deploy"
+  "status": "candidate_ci_no_production_auto_deploy",
+  "stable_commit": "07315b10ac3293c54187b125a8041b097937bd19"
 }
